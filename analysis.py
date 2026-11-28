@@ -312,7 +312,7 @@ def neighbor_radii(
     if x.ndim != 2 or x.shape[1] == 0:
         raise ValueError("Ожидается непустая матрица координат.")
     min_samples = 2 * x.shape[1] if min_samples is None else min_samples
-    if not 2 <= min_samples < len(x):
+    if not 2 <= min_samples <= len(x):
         raise ValueError("Недостаточно объектов для поиска k-го соседа.")
     # DBSCAN включает сам объект в min_samples; здесь k его не включает.
     search = NearestNeighbors(n_neighbors=min_samples).fit(x)
@@ -342,6 +342,10 @@ def clustering_study(x: FloatArray) -> ClusterStudy:
         raise ValueError("Ожидаются четыре координаты и не более 1200 кандидатов.")
     rng = np.random.default_rng(SEED)
     size = int(STABILITY_FRACTION * len(x))
+    if size < max(GROUP_COUNTS):
+        raise ValueError(
+            "Недостаточно объектов для проверки чисел групп на подвыборках."
+        )
     pairs = np.array(
         [
             [rng.choice(len(x), size, replace=False) for _ in range(2)]
@@ -355,6 +359,8 @@ def clustering_study(x: FloatArray) -> ClusterStudy:
         selected[method] = max(runs, key=selection_score)
     curves, knees, density_runs = {}, {}, []
     for min_samples in DBSCAN_MIN_SAMPLES:
+        if min_samples > len(x):
+            continue
         curve, knee, radii = neighbor_radii(x, min_samples)
         if not len(radii):
             raise ValueError("Все расстояния до соседей равны нулю.")

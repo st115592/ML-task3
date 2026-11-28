@@ -70,14 +70,45 @@ def test_report_build_from_source_archive(tmp_path: Path) -> None:
     assert [row["min_samples"] for row in density] == ["6", "8", "10"]
     pdf = PdfReader(checkout / "report.pdf")
     text = [" ".join(page.extract_text().split()) for page in pdf.pages]
-    start = next(i for i, t in enumerate(text) if "ЗАКЛЮЧЕНИЕ В домашнем" in t)
+    start = next(i for i, t in enumerate(text) if re.match(r"^\d+ ЗАКЛЮЧЕНИЕ ", t))
     conclusion = " ".join(text[start:-1])
     for row in (centered, scaled):
         share = f'{100 * float(row["доля дисперсии"]):.1f}'.replace(".", ",")
         assert share in conclusion
     assert f'было {centered["пульсаров"]} пульсаров' in conclusion
-    assert f'все {scaled["отобрано"]} записи' in conclusion
-    assert "снижение с 74 до 30 пульсаров" in conclusion
+    assert f'все {scaled["отобрано"]} записей' in conclusion
+    enrichment = read_rows(tables / "anomaly_enrichment.csv")
+    six = next(
+        row
+        for row in enrichment
+        if row["оценка"] == "Лес изоляции"
+        and row["размерность"] == "6"
+        and row["выборка"] == "тест"
+        and row["верхняя доля"] == "0.01"
+    )
+    assert (
+        f'{rotation[0]["пульсаров"]} из {rotation[0]["отобрано"]} пульсаров'
+        in conclusion
+    )
+    assert f'{six["пульсаров"]} из {six["отобрано"]} на шести' in conclusion
+    assert (
+        f'снижение с {rotation[0]["пульсаров"]} до {rotation[1]["пульсаров"]} пульсаров'
+        in conclusion
+    )
+    assert "1 %, 5 % и 10 %" in conclusion
+    composition = read_rows(tables / "clustering_composition.csv")
+    noise = next(
+        row
+        for row in composition
+        if row["метод"] == "DBSCAN" and row["метка группы"] == "-1"
+    )
+    total = sum(
+        int(row["пульсаров"]) for row in composition if row["метод"] == "DBSCAN"
+    )
+    assert (
+        f'{noise["пульсаров"]} из {total} пульсаров обучающей подвыборки' in conclusion
+    )
+    assert "обучающих кандидатов" in conclusion
     assert "повторные обнаружения" in " ".join(text).lower()
     assert pdf.metadata.author == "Клименко Георгий"
     assert f"Страниц — {len(pdf.pages)}," in text[1]

@@ -300,3 +300,20 @@ def test_dbscan_respects_explicit_min_samples() -> None:
     )
     with pytest.raises(ValueError):
         neighbor_radii(x, min_samples=0)
+
+
+@pytest.mark.parametrize("size, expected", [(9, {6, 8}), (10, {6, 8, 10})])
+def test_clustering_with_small_sample(size: int, expected: set[int]) -> None:
+    x = np.random.default_rng(SEED).normal(size=(size, CLUSTER_DIM))
+    result = clustering_study(x)
+    tried = {p.min_samples for p in result.candidates if p.method == "DBSCAN"}
+    assert tried == expected
+    assert result.selected["DBSCAN"].labels.shape == (size,)
+
+
+def test_neighbor_radius_can_include_entire_sample() -> None:
+    x = np.arange(10, dtype=float)[:, None]
+    distances, _, _ = neighbor_radii(x, min_samples=len(x))
+    np.testing.assert_allclose(distances, np.repeat(np.arange(5, 10), 2))
+    with pytest.raises(ValueError):
+        neighbor_radii(x, min_samples=len(x) + 1)
