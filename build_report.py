@@ -32,6 +32,7 @@ from analysis import (  # noqa: E402
     SEED,
     WARD_TREE_SIZE,
     AnomalyResult,
+    AnomalyScores,
     Audit,
     ClusterStudy,
     FactorResult,
@@ -46,6 +47,8 @@ from analysis import (  # noqa: E402
     load_data,
     pca_study,
     split_indices,
+    isolation_scores,
+    selection_score,
     ward_tree,
 )
 from figures import (  # noqa: E402
@@ -72,6 +75,7 @@ class Study:
     alternate_clusters: ClusterStudy
     tree: dict
     anomalies: list[AnomalyResult]
+    controls: list[AnomalyResult]
 
     @property
     def cluster_truth(self) -> IntArray:
@@ -101,6 +105,15 @@ def calculate(x: FloatArray, y: IntArray) -> Study:
     subset = rng.choice(len(clusters.coordinates), WARD_TREE_SIZE, replace=False)
     tree = ward_tree(clusters.coordinates[subset])
     scores = anomaly_study(standard, train, test)
+    controls = [
+        AnomalyScores(
+            "PC1, центрирование",
+            1,
+            np.abs(centered.train[:, 0]),
+            np.abs(centered.test[:, 0]),
+        ),
+        isolation_scores(standard.train, standard.test, "Лес, 8 компонент", 8),
+    ]
 
     # До этой строки метки не использовались ни в одной модели или настройке.
     y_train, y_test = y[i], y[j]
@@ -119,6 +132,7 @@ def calculate(x: FloatArray, y: IntArray) -> Study:
         alternate,
         tree,
         anomalies,
+        evaluate_anomalies(controls, y_train, y_test),
     )
 
 
@@ -249,6 +263,10 @@ def export_tables(folder: Path, s: Study) -> None:
             "индекс Дэвиса–Болдина",
             "среднее ARI",
             "стандартное отклонение ARI",
+            "min_samples",
+            "ARI групп без шума",
+            "повторов с двумя группами",
+            "Жаккар шумовых меток",
         ),
         [
             (
@@ -263,6 +281,10 @@ def export_tables(folder: Path, s: Study) -> None:
                 p.db_index,
                 p.stability,
                 p.stability_sd,
+                p.min_samples,
+                p.group_ari,
+                p.group_repeats,
+                p.noise_jaccard,
             )
             for name, study in (
                 ("стандартизация", s.clusters),
@@ -352,6 +374,111 @@ def export_tables(folder: Path, s: Study) -> None:
             for r in s.anomalies
             for name, budget in (("обучение", r.train_top), ("тест", r.test_top))
             for row in budget
+        ],
+    )
+    standard_pc1 = next(
+        row
+        for row in s.anomalies
+        if row.scores.family == "Расстояние PCA" and row.scores.dimension == 1
+    )
+    write_table(
+        folder,
+        "pc1_controls",
+        (
+            "подготовка",
+            "доля дисперсии",
+            "верхняя доля",
+            "отобрано",
+            "пульсаров",
+            "точность",
+            "полнота",
+        ),
+        [
+            (
+                name,
+                study.full.explained_variance_ratio_[0],
+                row.fraction,
+                row.selected,
+                row.pulsars,
+                row.precision,
+                row.recall,
+            )
+            for name, study, result in (
+                ("центрирование", s.centered, s.controls[0]),
+                ("стандартизация", s.standard, standard_pc1),
+            )
+            for row in result.test_top
+        ],
+    )
+    write_table(
+        folder,
+        "forest_rotation",
+        (
+            "представление",
+            "размерность",
+            "верхняя доля",
+            "отобрано",
+            "пульсаров",
+            "точность",
+            "полнота",
+            "AP тест",
+            "Жаккар",
+        ),
+        [
+            (
+                name,
+                result.scores.dimension,
+                row.fraction,
+                row.selected,
+                row.pulsars,
+                row.precision,
+                row.recall,
+                result.test_ap,
+                result.scores.stability,
+            )
+            for name, result in (
+                ("исходные признаки", s.anomalies[0]),
+                ("все компоненты", s.controls[1]),
+            )
+            for row in result.test_top
+        ],
+    )
+    density_best = [
+        max(
+            (
+                p
+                for p in s.clusters.candidates
+                if p.method == "DBSCAN" and p.min_samples == m
+            ),
+            key=selection_score,
+        )
+        for m in sorted(
+            {p.min_samples for p in s.clusters.candidates if p.method == "DBSCAN"}
+        )
+    ]
+    write_table(
+        folder,
+        "dbscan_sensitivity",
+        (
+            "min_samples",
+            "eps",
+            "групп",
+            "доля шума",
+            "ARI групп",
+            "повторов с двумя группами",
+            "Жаккар шума",
+        ),
+        [
+            (
+                p.min_samples,
+                p.parameter,
+                len(p.sizes),
+                p.noise,
+                p.group_ari,
+                p.group_repeats,
+                p.noise_jaccard,
+            )
+            for p in density_best
         ],
     )
 

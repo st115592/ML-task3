@@ -39,17 +39,18 @@ FOREST_SEEDS = (SEED, 43, 44, 45, 46)
 COMPONENTS = (1, 2, 4, 6, 8)
 FA_COUNTS = (2, 3, 5)
 GROUP_COUNTS = range(2, 7)
+DBSCAN_MIN_SAMPLES = (6, 8, 10)
 EPS_QUANTILES = (0.75, 0.80, 0.85, 0.90, 0.925, 0.95, 0.975, 0.99)
 ARCHIVE_SHA256 = "ba442c076dd22a8952700f26e38499fc1806037dcf7bea0e125e6bfba393f379"
 FEATURES = (
     "Профиль: среднее",
     "Профиль: ст. откл.",
-    "Профиль: эксцесс",
     "Профиль: асимметрия",
+    "Профиль: эксцесс",
     "С/Ш: среднее",
     "С/Ш: ст. откл.",
-    "С/Ш: эксцесс",
     "С/Ш: асимметрия",
+    "С/Ш: эксцесс",
 )
 FEATURE_CODES = ("П1", "П2", "П3", "П4", "С1", "С2", "С3", "С4")
 FloatArray = NDArray[np.float64]
@@ -205,6 +206,10 @@ class Partition:
     db_index: float | None
     stability: float
     stability_sd: float
+    min_samples: int | None = None
+    group_ari: float | None = None
+    group_repeats: int = 0
+    noise_jaccard: float | None = None
 
 
 def cluster_metrics(
@@ -216,7 +221,7 @@ def cluster_metrics(
     unique, counts = np.unique(labels[kept], return_counts=True)
     sizes = {int(label): int(size) for label, size in zip(unique, counts)}
     noise = int((~kept).sum()) / len(x)
-    if not (1 - noise >= MIN_RETAINED and 2 <= len(unique) < kept.sum()):
+    if not (kept.sum() / len(x) >= MIN_RETAINED and 2 <= len(unique) < kept.sum()):
         return sizes, noise, None, None
     return (
         sizes,
@@ -226,30 +231,67 @@ def cluster_metrics(
     )
 
 
-def fit_partition(x: FloatArray, method: str, parameter: float, seed: int) -> IntArray:
+def fit_partition(
+    x: FloatArray,
+    method: str,
+    parameter: float,
+    seed: int,
+    min_samples: int | None = None,
+) -> IntArray:
     if method == "KMeans":
         model = KMeans(n_clusters=int(parameter), n_init=20, random_state=seed)
     elif method == "Уорд":
         model = AgglomerativeClustering(n_clusters=int(parameter), linkage="ward")
     elif method == "DBSCAN":
-        model = DBSCAN(eps=parameter, min_samples=2 * x.shape[1])
+        model = DBSCAN(
+            eps=parameter,
+            min_samples=2 * x.shape[1] if min_samples is None else min_samples,
+        )
     else:
         raise ValueError(f"Неизвестный метод: {method}")
     return model.fit_predict(x)
 
 
+def density_agreement(first: IntArray, second: IntArray) -> tuple[float | None, float]:
+    if first.ndim != 1 or first.shape != second.shape or not first.size:
+        raise ValueError("Нужны два непустых разбиения одинакового размера.")
+    common = (first != -1) & (second != -1)
+    first_groups = np.unique(first[common])
+    second_groups = np.unique(second[common])
+    group_ari = None
+    if 2 <= len(first_groups) < common.sum() and 2 <= len(second_groups) < common.sum():
+        group_ari = float(adjusted_rand_score(first[common], second[common]))
+    first_noise, second_noise = first == -1, second == -1
+    union = int((first_noise | second_noise).sum())
+    noise_jaccard = float((first_noise & second_noise).sum() / union) if union else 1.0
+    return group_ari, noise_jaccard
+
+
 def evaluate_partition(
-    x: FloatArray, method: str, parameter: float, pairs: IntArray
+    x: FloatArray,
+    method: str,
+    parameter: float,
+    pairs: IntArray,
+    min_samples: int | None = None,
 ) -> Partition:
-    labels = fit_partition(x, method, parameter, SEED)
-    scores = []
+    labels = fit_partition(x, method, parameter, SEED, min_samples)
+    scores, group_scores, noise_scores = [], [], []
     for index, (left, right) in enumerate(pairs):
         shared, i, j = np.intersect1d(left, right, return_indices=True)
         if len(shared) < 2:
             raise ValueError("Недостаточно общих кандидатов для оценки устойчивости.")
-        first = fit_partition(x[left], method, parameter, SEED + 2 * index + 1)
-        second = fit_partition(x[right], method, parameter, SEED + 2 * index + 2)
+        first = fit_partition(
+            x[left], method, parameter, SEED + 2 * index + 1, min_samples
+        )
+        second = fit_partition(
+            x[right], method, parameter, SEED + 2 * index + 2, min_samples
+        )
         scores.append(adjusted_rand_score(first[i], second[j]))
+        if method == "DBSCAN":
+            group_ari, noise_jaccard = density_agreement(first[i], second[j])
+            noise_scores.append(noise_jaccard)
+            if group_ari is not None:
+                group_scores.append(group_ari)
     return Partition(
         method,
         parameter,
@@ -257,14 +299,22 @@ def evaluate_partition(
         *cluster_metrics(x, labels),
         float(np.mean(scores)),
         float(np.std(scores)),
+        min_samples,
+        float(np.mean(group_scores)) if group_scores else None,
+        len(group_scores),
+        float(np.mean(noise_scores)) if noise_scores else None,
     )
 
 
-def neighbor_radii(x: FloatArray) -> tuple[FloatArray, float, FloatArray]:
-    if x.ndim != 2 or x.shape[1] == 0 or len(x) <= 2 * x.shape[1]:
+def neighbor_radii(
+    x: FloatArray, min_samples: int | None = None
+) -> tuple[FloatArray, float, FloatArray]:
+    if x.ndim != 2 or x.shape[1] == 0:
+        raise ValueError("Ожидается непустая матрица координат.")
+    min_samples = 2 * x.shape[1] if min_samples is None else min_samples
+    if not 2 <= min_samples < len(x):
         raise ValueError("Недостаточно объектов для поиска k-го соседа.")
     # DBSCAN включает сам объект в min_samples; здесь k его не включает.
-    min_samples = 2 * x.shape[1]
     search = NearestNeighbors(n_neighbors=min_samples).fit(x)
     distances, _ = search.kneighbors(x)
     curve = np.sort(distances[:, -1])
@@ -298,28 +348,44 @@ def clustering_study(x: FloatArray) -> ClusterStudy:
             for _ in range(STABILITY_REPEATS)
         ]
     )
-    curve, knee, radii = neighbor_radii(x)
-    if not len(radii):
-        raise ValueError("Все расстояния до соседей равны нулю.")
-    candidates = []
-    selected = {}
-    for method in ("KMeans", "Уорд", "DBSCAN"):
-        grid = radii if method == "DBSCAN" else GROUP_COUNTS
-        runs = [evaluate_partition(x, method, float(k), pairs) for k in grid]
+    candidates, selected = [], {}
+    for method in ("KMeans", "Уорд"):
+        runs = [evaluate_partition(x, method, float(k), pairs) for k in GROUP_COUNTS]
         candidates.extend(runs)
-        usable = [run for run in runs if run.silhouette is not None]
-        if usable:
-            selected[method] = max(usable, key=selection_score)
-        else:
-            selected[method] = min(runs, key=lambda run: abs(run.parameter - knee))
-    return ClusterStudy(x, candidates, selected, curve, knee)
+        selected[method] = max(runs, key=selection_score)
+    curves, knees, density_runs = {}, {}, []
+    for min_samples in DBSCAN_MIN_SAMPLES:
+        curve, knee, radii = neighbor_radii(x, min_samples)
+        if not len(radii):
+            raise ValueError("Все расстояния до соседей равны нулю.")
+        curves[min_samples], knees[min_samples] = curve, knee
+        density_runs.extend(
+            evaluate_partition(x, "DBSCAN", float(radius), pairs, min_samples)
+            for radius in radii
+        )
+    candidates.extend(density_runs)
+    usable = [run for run in density_runs if run.silhouette is not None]
+    if usable:
+        chosen = max(usable, key=selection_score)
+    else:
+        chosen = min(
+            density_runs, key=lambda run: abs(run.parameter - knees[run.min_samples])
+        )
+    selected["DBSCAN"] = chosen
+    return ClusterStudy(
+        x, candidates, selected, curves[chosen.min_samples], knees[chosen.min_samples]
+    )
 
 
 def selection_score(partition: Partition) -> float:
     if partition.silhouette is None:
         return -np.inf
-    score = (partition.silhouette + partition.stability) / 2
-    return score if partition.method != "DBSCAN" else score - partition.noise
+    if partition.method == "DBSCAN":
+        group_score = (
+            (partition.group_ari or 0) * partition.group_repeats / STABILITY_REPEATS
+        )
+        return (partition.silhouette + group_score) / 2 - partition.noise
+    return (partition.silhouette + partition.stability) / 2
 
 
 def ward_tree(x: FloatArray) -> dict:
@@ -357,6 +423,39 @@ def top_indices(scores: FloatArray, fraction: float) -> IntArray:
     return np.argsort(-scores, kind="stable")[:size]
 
 
+def isolation_scores(
+    train: FloatArray, test: FloatArray, family: str, dimension: int
+) -> AnomalyScores:
+    if (
+        train.ndim != 2
+        or test.ndim != 2
+        or train.shape[1] != dimension
+        or test.shape[1] != dimension
+        or not len(train)
+        or not len(test)
+    ):
+        raise ValueError("Число координат должно совпадать с заданной размерностью.")
+    lists = []
+    for seed in FOREST_SEEDS:
+        forest = IsolationForest(
+            n_estimators=256,
+            max_samples=min(256, len(train)),
+            contamination="auto",
+            random_state=seed,
+            n_jobs=1,
+        ).fit(train)
+        scores = -forest.score_samples(test)
+        lists.append(set(top_indices(scores, 0.10)))
+        if seed == SEED:
+            result = AnomalyScores(
+                family, dimension, -forest.score_samples(train), scores
+            )
+    result.stability = float(
+        np.mean([len(lists[0] & other) / len(lists[0] | other) for other in lists[1:]])
+    )
+    return result
+
+
 def anomaly_study(
     study: PCAStudy, train: FloatArray, test: FloatArray
 ) -> list[AnomalyScores]:
@@ -367,27 +466,7 @@ def anomaly_study(
             a, b = study.scaler.transform(train), study.scaler.transform(test)
         else:
             a, b = study.train[:, :dimension], study.test[:, :dimension]
-        lists = []
-        for seed in FOREST_SEEDS:
-            forest = IsolationForest(
-                n_estimators=256,
-                max_samples=min(256, len(a)),
-                contamination="auto",
-                random_state=seed,
-                n_jobs=1,
-            ).fit(a)
-            scores = -forest.score_samples(b)
-            lists.append(set(top_indices(scores, 0.10)))
-            if seed == SEED:
-                result = AnomalyScores(
-                    "Лес изоляции", dimension, -forest.score_samples(a), scores
-                )
-        result.stability = float(
-            np.mean(
-                [len(lists[0] & other) / len(lists[0] | other) for other in lists[1:]]
-            )
-        )
-        results.append(result)
+        results.append(isolation_scores(a, b, "Лес изоляции", dimension))
     for dimension in (8, 1, 2, 4, 6):
         a, b = study.train[:, :dimension], study.test[:, :dimension]
         results.append(

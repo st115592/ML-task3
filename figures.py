@@ -213,7 +213,12 @@ def cluster_figures(folder: Path, study: ClusterStudy, tree: dict) -> None:
         axis.grid(axis="y", alpha=0.22)
     axis = axes[2]
     axis.plot(np.arange(1, len(study.curve) + 1), study.curve, color=BLUE)
-    values = [r.parameter for r in study.candidates if r.method == "DBSCAN"]
+    chosen = study.selected["DBSCAN"]
+    values = [
+        r.parameter
+        for r in study.candidates
+        if r.method == "DBSCAN" and r.min_samples == chosen.min_samples
+    ]
     axis.axhspan(min(values), max(values), color=TEAL, alpha=0.16, label="Сетка")
     axis.axhline(study.knee, color=ORANGE, linestyle=":", label="Излом")
     axis.axhline(
@@ -222,7 +227,9 @@ def cluster_figures(folder: Path, study: ClusterStudy, tree: dict) -> None:
         linestyle="--",
         label="Выбранный ε",
     )
-    axis.set(xlabel="Ранг кандидата", ylabel="До 7-го соседа, безр.")
+    axis.set(
+        xlabel="Ранг кандидата", ylabel=f"До {chosen.min_samples - 1}-го соседа, безр."
+    )
     axis.legend(loc="upper left", fontsize=8)
     save(fig, folder, "cluster_parameters")
 

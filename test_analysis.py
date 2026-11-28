@@ -176,7 +176,20 @@ def test_stability_repetition_and_ward_tree(
 
 def test_selection_penalizes_noise_and_handles_invalid_silhouette() -> None:
     x = np.arange(6, dtype=np.int64)
-    valid = Partition("DBSCAN", 1, x, {0: 2, 1: 2}, 0.25, 0.6, 0.3, 0.8, 0.0)
+    valid = Partition(
+        "DBSCAN",
+        1,
+        x,
+        {0: 2, 1: 2},
+        0.25,
+        0.6,
+        0.3,
+        0.8,
+        0.0,
+        min_samples=8,
+        group_ari=0.8,
+        group_repeats=10,
+    )
     empty = Partition("DBSCAN", 1, x, {}, 1.0, None, None, 1.0, 0.0)
     assert selection_score(valid) == pytest.approx(0.45)
     assert selection_score(empty) == -np.inf
@@ -201,3 +214,89 @@ def test_enrichment_uses_training_threshold_for_confusion() -> None:
     )
     assert result.threshold == 8
     np.testing.assert_array_equal(result.confusion, [[2, 0], [1, 1]])
+
+
+def test_feature_names_follow_archival_arff() -> None:
+    from io import StringIO
+    from zipfile import ZipFile
+    from scipy.io import arff
+    from analysis import FEATURES
+
+    path = Path(__file__).parent / "data" / "htru2.zip"
+    with ZipFile(path) as archive:
+        text = archive.read("HTRU_2.arff").decode("ascii").replace("\r", "\n")
+    records, metadata = arff.loadarff(StringIO(text))
+    names = metadata.names()
+    assert names == [
+        "Profile_mean",
+        "Profile_stdev",
+        "Profile_skewness",
+        "Profile_kurtosis",
+        "DM_mean",
+        "DM_stdev",
+        "DM_skewness",
+        "DM_kurtosis",
+        "class",
+    ]
+    x, y = load_data(path)
+    np.testing.assert_array_equal(
+        x, np.column_stack([records[name] for name in names[:-1]])
+    )
+    np.testing.assert_array_equal(y, records["class"].astype(np.int64))
+    assert tuple(FEATURES[i] for i in (2, 3, 6, 7)) == (
+        "Профиль: асимметрия",
+        "Профиль: эксцесс",
+        "С/Ш: асимметрия",
+        "С/Ш: эксцесс",
+    )
+
+
+@pytest.mark.parametrize("retained,defined", [(10, True), (9, False)])
+def test_cluster_metrics_at_retained_fraction_boundary(
+    retained: int, defined: bool
+) -> None:
+    x = np.arange(100, dtype=float)[:, None]
+    labels = np.repeat(-1, 100)
+    labels[:5] = 0
+    labels[5:retained] = 1
+    _, _, silhouette, db_index = cluster_metrics(x, labels)
+    assert (silhouette is not None) == defined
+    assert (db_index is not None) == defined
+
+
+def test_density_agreement_distinguishes_noise_from_groups() -> None:
+    from analysis import density_agreement
+
+    one_group = np.array([0, 0, 0, 0, -1, -1])
+    ari, noise = density_agreement(one_group, one_group)
+    assert ari is None
+    assert noise == 1.0
+    first = np.array([0, 0, 1, 1, -1, -1])
+    second = np.array([4, 4, 3, 3, -1, 9])
+    ari, noise = density_agreement(first, second)
+    assert ari == 1.0
+    assert noise == 0.5
+
+
+def test_isolation_scores_constant_limit_and_dimensions() -> None:
+    from analysis import isolation_scores
+
+    train, test = np.zeros((32, 2)), np.zeros((5, 2))
+    result = isolation_scores(train, test, "контроль", 2)
+    assert result.train.shape == (32,)
+    assert result.test.shape == (5,)
+    np.testing.assert_allclose(result.test, result.test[0])
+    assert result.stability == 1
+    with pytest.raises(ValueError):
+        isolation_scores(train, test[:, :1], "контроль", 2)
+
+
+def test_dbscan_respects_explicit_min_samples() -> None:
+    x = np.array([[0], [0.01], [0.02], [10], [10.01], [10.02]])
+    labels = fit_partition(x, "DBSCAN", 0.05, SEED, min_samples=2)
+    assert set(labels) == {0, 1}
+    np.testing.assert_array_equal(
+        fit_partition(x, "DBSCAN", 0.05, SEED, min_samples=4), np.repeat(-1, 6)
+    )
+    with pytest.raises(ValueError):
+        neighbor_radii(x, min_samples=0)
