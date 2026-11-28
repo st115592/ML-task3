@@ -358,7 +358,9 @@ def export_tables(folder: Path, s: Study) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--author", default="", help="Имя для титульного листа")
+    parser.add_argument(
+        "--author", default="Клименко Георгий", help="Имя для титульного листа"
+    )
     args = parser.parse_args()
     output_figures = BUILD / "figures"
     output_tables = BUILD / "tables"
