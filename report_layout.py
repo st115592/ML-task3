@@ -1024,20 +1024,24 @@ def control_checks(r: Layout, s: "Study") -> None:
 def conclusion(r: Layout, s: "Study") -> None:
     r.heading_page("ЗАКЛЮЧЕНИЕ")
     centered, rotated = s.controls
-    standard = next(
-        a
+    distance = {
+        a.scores.dimension: a
         for a in s.anomalies
-        if a.scores.family == "Расстояние PCA" and a.scores.dimension == 1
-    )
+        if a.scores.family == "Расстояние PCA"
+    }
+    forest = {
+        a.scores.dimension: a.test_top[0]
+        for a in s.anomalies
+        if a.scores.family == "Лес изоляции"
+    }
     raw = centered.test_top[0]
-    scaled = standard.test_top[0]
-    original = s.anomalies[0].test_top[0]
+    scaled = distance[1].test_top[0]
+    extended = distance[1].test_top[-1]
+    original, two, four, six = (forest[k] for k in (8, 2, 4, 6))
+    distance_two, distance_four, distance_six = (
+        distance[k].test_top[0].pulsars for k in (2, 4, 6)
+    )
     rotation = rotated.test_top[0]
-    six = next(
-        a
-        for a in s.anomalies
-        if a.scores.family == "Лес изоляции" and a.scores.dimension == 6
-    ).test_top[0]
     db = s.clusters.selected["DBSCAN"]
     other_thresholds = [m for m in DBSCAN_MIN_SAMPLES if m != db.min_samples]
     other_repeats = [
@@ -1047,56 +1051,67 @@ def conclusion(r: Layout, s: "Study") -> None:
         ).group_repeats
         for threshold in other_thresholds
     ]
-    excluded = int(s.cluster_truth[db.labels == -1].sum())
-    kmeans_groups, ward_groups = (
-        len(s.clusters.selected[method].sizes) for method in ("KMeans", "Уорд")
-    )
+    truth = s.cluster_truth
+    excluded = int(truth[db.labels == -1].sum())
+    km = s.clusters.selected["KMeans"]
+    ward = s.clusters.selected["Уорд"]
+    enriched = max(km.sizes, key=lambda label: truth[km.labels == label].mean())
+    group = km.labels == enriched
+    test_pulsars = int(s.y_test.sum())
     r.paragraphs(
         "На данных обзора HTRU2 первая главная компонента могла описывать "
-        "большую часть разброса и плохо выделять пульсары. Поиск проверили "
-        f"на {integer(len(s.y_test))} отложенных записях, из которых "
-        f"{int(s.y_test.sum())} относились к пульсарам. После вычитания средних "
-        "метод главных компонент (PCA) сохранил в первой оси "
-        f"{percent(s.centered.full.explained_variance_ratio_[0])} разброса. Среди "
-        f"{raw.selected} записей с наибольшим отклонением вдоль этой оси "
-        f"было {raw.pulsars} пульсаров. После приведения показателей к общей "
-        f"шкале доля разброса снизилась до "
-        f"{percent(s.standard.full.explained_variance_ratio_[0])}, а все "
-        f"{scaled.selected} записей такого списка оказались пульсарами. "
-        f"Это {percent(scaled.recall)} всех пульсаров в проверочной выборке.",
-        "Пульсаров помогли выделить форма усреднённого радиоимпульса и то, "
-        "как менялось отношение сигнал/шум при разных поправках на задержку "
-        "радиоволн. Профиль импульса пульсаров обычно был более асимметричным. "
-        "Значения у двух классов частично перекрывались.",
-        "Лес изоляции (IsolationForest) ставит выше записи, которые легче "
-        f"отделить от остальных. В верхнем 1 % списка было "
-        f"{original.pulsars} из {original.selected} пульсаров на восьми исходных "
-        f"показателях и {six.pulsars} из {six.selected} на шести компонентах, "
-        f"сохранивших {percent(s.standard.full.explained_variance_ratio_[:6].sum())} "
-        "разброса. Исходные показатели опережали все сокращённые наборы "
-        "из двух, четырёх и шести компонент при отборе верхних 1 %, 5 % и 10 %. "
-        "Полный поворот восьми осей дал снижение "
-        f"с {original.pulsars} до {rotation.pulsars} пульсаров в коротком списке. "
-        "На сокращённых наборах отбор по расстоянию от среднего дал более "
-        "высокую долю пульсаров, чем лес.",
+        "большую часть разброса и при этом плохо выделять пульсары. Метод "
+        f"главных компонент (PCA) проверили на {integer(len(s.y_test))} отложенных "
+        f"записях. В {test_pulsars} из них были сигналы пульсаров. В каждом "
+        f"варианте брали верхний {percent(raw.fraction, 0)} "
+        f"списка — {raw.selected} записей с наибольшим отклонением от среднего "
+        "вдоль первой компоненты. "
+        "После одного вычитания средних она описывала "
+        f"{percent(s.centered.full.explained_variance_ratio_[0])} разброса, "
+        f"а в списке было {raw.pulsars} пульсаров. В общей шкале она описывала "
+        f"{percent(s.standard.full.explained_variance_ratio_[0])} разброса, "
+        f"а сигналы пульсаров были во всех {scaled.selected} отобранных записях. "
+        f"Это {percent(scaled.recall)} всех пульсаров выборки.",
+        "Для выделения пульсаров помогли сведения о форме усреднённого "
+        "радиоимпульса и о том, как менялось отношение сигнал/шум при разных "
+        "поправках на задержку радиоволн. Профиль импульса пульсаров обычно "
+        "был более асимметричным. Значения у двух классов частично перекрывались.",
+        f"Из первых {original.selected} записей лес изоляции (IsolationForest) нашёл "
+        f"{original.pulsars} пульсара на восьми исходных показателях и "
+        f"{two.pulsars}, {four.pulsars} и {six.pulsars} на двух, четырёх и шести "
+        "компонентах соответственно. При проверке верхних 1 %, 5 % и 10 % списка "
+        "лучше всего сработали исходные показатели, а среди сокращённых "
+        "вариантов — две компоненты. Поворот осей с сохранением "
+        f"всех восьми компонент уже снизил результат до {rotation.pulsars}. "
+        "При сокращении до шести компонент число найденных пульсаров выросло "
+        f"с {rotation.pulsars} до {six.pulsars} при "
+        f"{percent(s.standard.full.explained_variance_ratio_[:6].sum())} "
+        "сохранённого разброса. На тех же наборах из двух, четырёх и шести "
+        "компонент отбор по отклонению от среднего дал соответственно "
+        f"{distance_two}, {distance_four} и {distance_six} подтверждённых сигналов "
+        f"пульсаров в списках из {original.selected} записей.",
         "Методы k-средних, Уорда и поиска плотных скоплений (DBSCAN) дали "
-        f"{kmeans_groups}, {ward_groups} и {len(db.sizes)} группы. Их границы "
-        "зависели от шкалы. Устойчивость проверяли на подвыборках из "
-        f"{integer(len(s.cluster_truth))} обучающих кандидатов. В "
-        f"{db.group_repeats} из {STABILITY_REPEATS} пар оба разбиения DBSCAN "
+        f"{len(km.sizes)}, {len(ward.sizes)} и {len(db.sizes)} группы. Их границы "
+        "зависели от шкалы. В одной группе k-средних доля пульсаров составила "
+        f"{percent(truth[group].mean())}, а во всей подвыборке из "
+        f"{integer(len(truth))} обучающих кандидатов — {percent(truth.mean())}. В "
+        f"{db.group_repeats} из {STABILITY_REPEATS} пар подвыборок оба разбиения DBSCAN "
         "дали хотя бы две группы среди общих записей вне шума. При минимуме "
         f"{other_thresholds[0]} и {other_thresholds[1]} точек таких пар было "
         f"{other_repeats[0]} и {other_repeats[1]} соответственно. Вне групп "
-        f"осталось {excluded} из {int(s.cluster_truth.sum())} пульсаров "
+        f"осталось {excluded} из {int(truth.sum())} пульсаров "
         "обучающей подвыборки.",
-        "Среди трёх вариантов факторного анализа модель с пятью факторами "
-        "лучше описала совместные изменения показателей на отложенных "
-        "записях. Связи между показателями допускают разные физические объяснения.",
-        "Качество сокращённого описания следует оценивать по тому, какую долю "
-        "пульсаров удаётся найти. Повторные обнаружения одного источника могли "
-        "попасть в обе части данных. Оценки поиска относятся к отложенным "
-        "записям того же обзора, а перенос на новые источники требует "
-        "проверки с разбиением по источникам.",
+        "Модель с пятью факторами лучше других проверенных вариантов описала "
+        "совместные изменения показателей на отложенных записях. Эти связи "
+        "допускают разные физические объяснения. По двумерной проекции нельзя "
+        "установить, соответствуют ли группы разным типам источников.",
+        "Восемь показателей удалось свести к одному, полезному для первичного поиска. "
+        f"При проверке первых {extended.selected} записей по этому показателю "
+        f"нашли {extended.pulsars} из {test_pulsars} пульсаров ({percent(extended.recall)}). "
+        "Долю сохранённого разброса и пользу для поиска оценивали отдельно. "
+        "Для поиска сравнивали число найденных пульсаров при равном объёме проверки. "
+        "Повторные наблюдения одного пульсара могли попасть "
+        "в обе части данных. Качество поиска на новых источниках остаётся неизвестным.",
     )
 
 
